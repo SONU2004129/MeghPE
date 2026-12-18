@@ -1,6 +1,8 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
-from typing import Dict, Any
+from typing import Callable
+from fastapi.concurrency import run_in_threadpool
+from PIL import UnidentifiedImageError
 from app.storage.local_storage import LocalStorage
 from app.services.image_service import ImageService
 from app.services.document_service import DocumentService
@@ -9,7 +11,7 @@ router = APIRouter()
 
 @router.post("/process/remove-background")
 async def remove_background(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.content_type.startswith("image/"):
+    if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     # Save the uploaded file
@@ -29,7 +31,7 @@ async def remove_background(background_tasks: BackgroundTasks, file: UploadFile 
 
 @router.post("/process/enhance")
 async def enhance_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.content_type.startswith("image/"):
+    if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -44,7 +46,7 @@ async def enhance_image(background_tasks: BackgroundTasks, file: UploadFile = Fi
 
 @router.post("/process/restore-face")
 async def restore_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.content_type.startswith("image/"):
+    if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -59,7 +61,7 @@ async def restore_image(background_tasks: BackgroundTasks, file: UploadFile = Fi
 
 @router.post("/process/colorise")
 async def colorize_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.content_type.startswith("image/"):
+    if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -74,7 +76,7 @@ async def colorize_image(background_tasks: BackgroundTasks, file: UploadFile = F
 
 @router.post("/process/vectorize")
 async def vectorize_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.content_type.startswith("image/"):
+    if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -89,7 +91,7 @@ async def vectorize_image(background_tasks: BackgroundTasks, file: UploadFile = 
 
 @router.post("/process/pdf-to-word")
 async def pdf_to_word(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if file.content_type != "application/pdf":
+    if not file.content_type or file.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="File must be a PDF")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -105,7 +107,7 @@ async def pdf_to_word(background_tasks: BackgroundTasks, file: UploadFile = File
 
 @router.post("/process/pdf-to-text")
 async def pdf_to_text(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if file.content_type != "application/pdf":
+    if not file.content_type or file.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="File must be a PDF")
     
     input_path = await LocalStorage.save_upload_file(file)
@@ -117,3 +119,36 @@ async def pdf_to_text(background_tasks: BackgroundTasks, file: UploadFile = File
     except Exception as e:
         LocalStorage.delete_file(input_path)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _export_image(file: UploadFile, tasks: BackgroundTasks, process: Callable[[str], str],
+                        filename: str, media_type: str):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="File must be an image")
+
+    input_path = await LocalStorage.save_upload_file(file)
+    try:
+        output_path = await run_in_threadpool(process, input_path)
+    except UnidentifiedImageError as exc:
+        raise HTTPException(status_code=400, detail="Cannot read this image") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Image export failed") from exc
+
+    tasks.add_task(LocalStorage.delete_file, output_path)
+    return FileResponse(output_path, filename=filename, media_type=media_type, background=tasks)
+
+
+@router.post("/process/export-psd")
+async def export_psd(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+    return await _export_image(
+        file, background_tasks, ImageService.process_export_psd,
+        "layered.psd", "image/vnd.adobe.photoshop",
+    )
+
+
+@router.post("/process/export-ai")
+async def export_ai(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+    return await _export_image(
+        file, background_tasks, ImageService.process_export_ai,
+        "vector.ai", "application/postscript",
+    )

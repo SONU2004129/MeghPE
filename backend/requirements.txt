@@ -2,7 +2,13 @@ fastapi
 uvicorn
 pydantic
 python-multipart
-Pillow
-rembg
+Pillow==12.3.0
+rembg[cpu]
 pdf2docx
 PyMuPDF
+opencv-python-headless==5.0.0.93
+numpy==2.4.6
+vtracer==0.6.15
+psd-tools==1.28.0
+svglib==1.5.1
+reportlab>=4,<5

@@ -7,6 +7,8 @@ import {
   UserCircle,
   PaintBucket,
   PenTool,
+  Layers,
+  Spline,
   Sun,
   Moon,
   Upload,
@@ -22,7 +24,7 @@ import "./fonts.css";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-type ToolId = "remove-bg" | "enhance" | "restore" | "colorize" | "vectorize" | "pdf-to-word" | "pdf-to-text";
+type ToolId = "remove-bg" | "enhance" | "restore" | "colorize" | "vectorize" | "export-psd" | "export-ai" | "pdf-to-word" | "pdf-to-text";
 
 interface ToolConfig {
   id: ToolId;
@@ -75,6 +77,22 @@ const TOOLS: ToolConfig[] = [
     gradient: "linear-gradient(135deg, #f59e0b, #f97316, #ef4444)",
     glowColor: "245, 158, 11",
     cssFilter: "grayscale(0.6) contrast(1.5) brightness(1.05)",
+  },
+  {
+    id: "export-psd",
+    label: "Export PSD (Layered)",
+    Icon: Layers,
+    gradient: "linear-gradient(135deg, #2563eb, #0ea5e9, #22d3ee)",
+    glowColor: "14, 165, 233",
+    cssFilter: "none",
+  },
+  {
+    id: "export-ai",
+    label: "Export AI (Vector)",
+    Icon: Spline,
+    gradient: "linear-gradient(135deg, #fbbf24, #f97316, #ea580c)",
+    glowColor: "249, 115, 22",
+    cssFilter: "none",
   },
   {
     id: "pdf-to-word",
@@ -462,6 +480,19 @@ export default function App() {
   const tool = TOOLS.find((t) => t.id === activeTool)!;
   const isPdfMode = activeTool === "pdf-to-word" || activeTool === "pdf-to-text";
 
+  const isExport = activeTool === "export-psd" || activeTool === "export-ai";
+  const extension = ({
+    "export-psd": ".psd",
+    "export-ai": ".ai",
+    "pdf-to-word": ".docx",
+    "pdf-to-text": ".txt",
+    vectorize: ".svg",
+  } as Partial<Record<ToolId, string>>)[activeTool] ?? ".png";
+
+  useEffect(() => () => {
+    if (processed) URL.revokeObjectURL(processed);
+  }, [processed]);
+
   const handleProcess = async () => {
     if (!uploadedFile || processing) return;
     setProcessing(true);
@@ -470,7 +501,8 @@ export default function App() {
     const formData = new FormData();
     formData.append("file", uploadedFile);
 
-    let endpoint = `/process/${activeTool}`;
+    const route: Partial<Record<ToolId, string>> = { "remove-bg": "remove-background", restore: "restore-face", colorize: "colorise" };
+    const endpoint = `/process/${route[activeTool] ?? activeTool}`;
 
     try {
       const response = await fetch(`http://localhost:8000/api/v1${endpoint}`, {
@@ -485,12 +517,14 @@ export default function App() {
       const blob = await response.blob();
       setProcessed(URL.createObjectURL(blob));
       
-      const originalName = uploadedFile.name.split('.')[0];
+      const originalName = uploadedFile.name.replace(/\.[^.]+$/, "");
       if (activeTool === "pdf-to-word") {
         setFileName(`${originalName}-converted`);
       } else if (activeTool === "pdf-to-text") {
         setFileName(`${originalName}-extracted`);
-      } else if (activeTool === "vectorize") {
+      } else if (activeTool === "export-psd") {
+        setFileName(`${originalName}-layered`);
+      } else if (activeTool === "vectorize" || activeTool === "export-ai") {
         setFileName(`${originalName}-vectorized`);
       } else {
         setFileName(`${originalName}-processed`);
@@ -514,11 +548,6 @@ export default function App() {
     if (!processed) return;
     const a = document.createElement("a");
     a.href = processed;
-    
-    let extension = ".png";
-    if (activeTool === "pdf-to-word") extension = ".docx";
-    else if (activeTool === "pdf-to-text") extension = ".txt";
-    else if (activeTool === "vectorize") extension = ".svg";
     
     a.download = `${fileName || "result"}${extension}`;
     document.body.appendChild(a);
@@ -648,6 +677,9 @@ export default function App() {
                     tool={t}
                     isActive={activeTool === t.id}
                     onClick={() => {
+                      const nextIsPdf = t.id === "pdf-to-word" || t.id === "pdf-to-text";
+                      if (nextIsPdf !== isPdfMode) handleReset();
+                      setError(null);
                       setActiveTool(t.id);
                       if (processed) setProcessed(null);
                     }}
@@ -703,7 +735,7 @@ export default function App() {
                       />
                     </motion.div>
                   ) : processed ? (
-                    isPdfMode ? (
+                    isPdfMode || isExport ? (
                       <motion.div
                         key="pdf-result"
                         className="w-full max-w-2xl glass-panel rounded-3xl p-12 flex flex-col items-center justify-center border border-white/10 relative overflow-hidden shadow-2xl"
@@ -717,7 +749,7 @@ export default function App() {
                             <FileText size={48} className="text-green-400 drop-shadow-[0_0_15px_rgba(74,222,128,0.5)]" />
                           </div>
                           <h3 className="text-2xl font-bold text-white mb-2">Conversion Complete!</h3>
-                          <p className="text-gray-400 mb-8 text-center max-w-sm">Your PDF has been successfully converted and is ready for download.</p>
+                          <p className="text-gray-400 mb-8 text-center max-w-sm">Your {extension} file is ready for download.</p>
                         </div>
                       </motion.div>
                     ) : (
@@ -824,7 +856,7 @@ export default function App() {
                         loading={processing}
                         disabled={processing}
                       >
-                        {processing ? "Processing…" : `Apply ${tool.label}`}
+                        {processing ? "Processing…" : isExport ? tool.label : `Apply ${tool.label}`}
                       </AIButton>
                       <AIButton
                         variant="glass"
@@ -854,9 +886,7 @@ export default function App() {
                           style={{ fontFamily: "'DM Mono', monospace" }}
                         />
                         <span className="text-white/25 text-sm">
-                          {activeTool === "pdf-to-word" ? ".docx" : 
-                           activeTool === "pdf-to-text" ? ".txt" : 
-                           activeTool === "vectorize" ? ".svg" : ".png"}
+                          {extension}
                         </span>
                       </div>
                       <AIButton

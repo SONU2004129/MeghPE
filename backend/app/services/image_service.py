@@ -1,5 +1,5 @@
-import os
 from PIL import Image
+from psd_tools import PSDImage
 from app.ai_models.bg_remove_model import BackgroundRemovalModel
 from app.ai_models.enhance_model import EnhanceModel
 from app.ai_models.restore_model import RestoreModel
@@ -14,6 +14,39 @@ colorize_model = ColorizeModel()
 vectorize_model = VectorizeModel()
 
 class ImageService:
+    @staticmethod
+    def process_export_psd(input_file_path: str) -> str:
+        output_path = LocalStorage.get_temp_path(prefix="layered_", ext=".psd")
+        try:
+            with Image.open(input_file_path) as source:
+                background = source.convert("RGBA")
+            foreground = bg_remove_model.process_image(background.copy())
+            if foreground.size != background.size:
+                raise ValueError("Foreground dimensions do not match the original")
+            document = PSDImage.new("RGBA", background.size)
+            document.create_pixel_layer(background, name="Background")
+            document.create_pixel_layer(foreground, name="Foreground")
+            document.save(output_path)
+            return output_path
+        except Exception:
+            LocalStorage.delete_file(output_path)
+            raise
+        finally:
+            LocalStorage.delete_file(input_file_path)
+
+    @staticmethod
+    def process_export_ai(input_file_path: str) -> str:
+        output_path = LocalStorage.get_temp_path(prefix="vector_", ext=".ai")
+        try:
+            with Image.open(input_file_path) as source:
+                vectorize_model.export_ai(source.convert("RGBA"), output_path)
+            return output_path
+        except Exception:
+            LocalStorage.delete_file(output_path)
+            raise
+        finally:
+            LocalStorage.delete_file(input_file_path)
+
     @staticmethod
     def process_background_removal(input_file_path: str) -> str:
         try:
@@ -69,11 +102,7 @@ class ImageService:
     @staticmethod
     def process_vectorize(input_file_path: str) -> str:
         try:
-            input_image = Image.open(input_file_path)
-            if input_image.mode not in ("RGB", "RGBA"):
-                input_image = input_image.convert("RGB")
-            # vectorize_model returns the string path to the SVG directly
-            output_path = vectorize_model.process_image(input_image)
-            return output_path
+            with Image.open(input_file_path) as source:
+                return vectorize_model.process_image(source.convert("RGBA"))
         finally:
             LocalStorage.delete_file(input_file_path)
