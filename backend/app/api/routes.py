@@ -1,8 +1,10 @@
+from functools import partial
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from typing import Callable
 from fastapi.concurrency import run_in_threadpool
 from PIL import UnidentifiedImageError
+from app.ai_models.vectorize_model import VectorPreset
 from app.storage.local_storage import LocalStorage
 from app.services.image_service import ImageService
 from app.services.document_service import DocumentService
@@ -75,14 +77,16 @@ async def colorize_image(background_tasks: BackgroundTasks, file: UploadFile = F
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/process/vectorize")
-async def vectorize_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def vectorize_image(
+    background_tasks: BackgroundTasks, file: UploadFile = File(...), preset: VectorPreset = "detailed",
+):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     input_path = await LocalStorage.save_upload_file(file)
     
     try:
-        output_path = ImageService.process_vectorize(input_path)
+        output_path = await run_in_threadpool(ImageService.process_vectorize, input_path, preset)
         background_tasks.add_task(LocalStorage.delete_file, output_path)
         return FileResponse(output_path, media_type="image/svg+xml")
     except Exception as e:
@@ -139,16 +143,22 @@ async def _export_image(file: UploadFile, tasks: BackgroundTasks, process: Calla
 
 
 @router.post("/process/export-psd")
-async def export_psd(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def export_psd(
+    background_tasks: BackgroundTasks, file: UploadFile = File(...), mode: str = "default",
+):
+    if mode not in ("default", "layers"):
+        raise HTTPException(status_code=400, detail="PSD mode must be 'default' or 'layers'")
     return await _export_image(
-        file, background_tasks, ImageService.process_export_psd,
+        file, background_tasks, partial(ImageService.process_export_psd, mode=mode),
         "layered.psd", "image/vnd.adobe.photoshop",
     )
 
 
 @router.post("/process/export-ai")
-async def export_ai(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def export_ai(
+    background_tasks: BackgroundTasks, file: UploadFile = File(...), preset: VectorPreset = "detailed",
+):
     return await _export_image(
-        file, background_tasks, ImageService.process_export_ai,
+        file, background_tasks, partial(ImageService.process_export_ai, preset=preset),
         "vector.ai", "application/postscript",
     )

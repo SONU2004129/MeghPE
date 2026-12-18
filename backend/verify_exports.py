@@ -54,6 +54,63 @@ def verify_dark_gradient(client):
                 print("Transparent gradient: clear corner preserved")
 
 
+def verify_presets(client, files):
+    for tool in ("vectorize", "export-ai"):
+        url = f"/api/v1/process/{tool}"
+        assert client.post(url, files=files, params={"preset": "invalid"}).status_code == 422
+        results = {}
+        for preset in ("logo", "detailed", None):
+            params = {"preset": preset} if preset else {}
+            response = client.post(url, files=files, params=params)
+            response.raise_for_status()
+            if tool == "vectorize":
+                assert b"<path" in response.content
+                results[preset] = response.content
+            else:
+                with fitz.open(stream=response.content, filetype="pdf") as doc:
+                    assert doc[0].get_drawings() and not doc[0].get_images()
+                    results[preset] = doc[0].read_contents()
+        assert results[None] == results["detailed"] != results["logo"]
+        print(f"{tool}: logo and detailed passed, default matches detailed")
+
+
+def verify_psd_layers(client):
+    url = "/api/v1/process/export-psd"
+    image = Image.new("RGBA", (180, 120))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((20, 10, 160, 95), fill=(10, 180, 140, 190))
+    for has_text in (False, True):
+        if has_text:
+            for x in (48, 78, 108):
+                draw.rectangle((x, 75, x + 15, 104), fill="yellow")
+                draw.rectangle((x, 105, x + 15, 106), fill="red")
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        files = {"file": ("badge.png", buffer.getvalue(), "image/png")}
+        response = client.post(url, params={"mode": "layers"}, files=files)
+        response.raise_for_status()
+        psd = PSDImage.open(BytesIO(response.content))
+        names = ["Original (reference)", "Main artwork"]
+        if has_text:
+            names.append("Lettering")
+        assert [layer.name for layer in psd] == names
+        assert not psd[0].visible and all(layer.visible for layer in list(psd)[1:])
+        assert all(layer.bbox == (0, 0, *image.size) for layer in psd)
+        assert psd[0].topil().tobytes() == image.tobytes()
+        if has_text:
+            assert psd[1].topil().getpixel((50, 80))[3] == 0
+            assert psd[2].topil().getpixel((50, 105)) == (255, 0, 0, 255)
+            assert psd[2].topil().getpixel((90, 40))[3] == 0
+        composite = np.array(psd.composite(force=True).convert("RGBA"))
+        original = np.array(image)
+        assert np.array_equal(composite[:, :, 3], original[:, :, 3])
+        opaque = original[:, :, 3] == 255
+        assert np.array_equal(composite[opaque], original[opaque])
+    invalid = client.post(url, params={"mode": "invalid"}, files=files)
+    assert invalid.status_code == 400 and "layers" in invalid.json()["detail"]
+    print("PSD layers: lettering, no-lettering fallback and invalid mode passed")
+
+
 def verify():
     image = Image.new("RGB", (240, 180), "white")
     ImageDraw.Draw(image).ellipse((55, 25, 185, 155), fill="red")
@@ -88,6 +145,8 @@ def verify():
                     print(f"AI: {len(data)} bytes, {len(paths)} vector paths")
             assert client.post(url, files={"file": ("bad", b"x", "image/png")}).status_code == 400
             assert not set(TEMP_DIR.iterdir()) - before
+        verify_psd_layers(client)
+        verify_presets(client, files)
         verify_dark_gradient(client)
         assert not set(TEMP_DIR.iterdir()) - before
 

@@ -1,5 +1,6 @@
 from collections import Counter
 from pathlib import Path
+from typing import Literal
 
 from PIL import Image
 from reportlab.graphics import renderPDF
@@ -7,6 +8,9 @@ from svglib.svglib import svg2rlg
 import vtracer
 from app.ai_models.base_model import BaseAIModel
 from app.storage.local_storage import LocalStorage
+
+VectorPreset = Literal["logo", "detailed"]
+
 
 class VectorizeModel(BaseAIModel):
     """Trace images into editable SVG and PDF paths with VTracer."""
@@ -18,20 +22,24 @@ class VectorizeModel(BaseAIModel):
     def load_model(self) -> None:
         pass
 
-    def process_image(self, image: Image.Image, **kwargs) -> str:
+    def process_image(self, image: Image.Image, preset: VectorPreset = "detailed", **kwargs) -> str:
         # Only opaque canvases need a backing fill. Never flatten transparent artwork.
         if image.mode == "RGBA" and image.getextrema()[3][0] == 255:
             image = image.convert("RGB")
+        detailed = preset == "detailed"
         width, height = image.size
         if width * height < 4_000_000:
-            image = image.resize((width * 2, height * 2), Image.Resampling.LANCZOS)
+            # Reserve 3x tracing for small artwork to bound path counts and memory.
+            scale = 3 if detailed and width * height <= 512 * 512 else 2
+            image = image.resize((width * scale, height * scale), Image.Resampling.LANCZOS)
 
         # Tiny adjacent color changes can merge an entire gradient into one
         # VTracer region. Group nearby shades first, keeping alpha untouched.
         background = self._border_color(image) if image.mode == "RGB" else None
         anchor = background or (0, 0, 0)
+        step = 4 if detailed else 16
         palette = [
-            max(0, min(255, base + 8 * round((value - base) / 8)))
+            max(0, min(255, base + step * round((value - base) / step)))
             for base in anchor for value in range(256)
         ]
         if image.mode == "RGBA":
@@ -48,11 +56,11 @@ class VectorizeModel(BaseAIModel):
                 temp_in,
                 temp_out,
                 colormode="color",
-                hierarchical="cutout",
+                hierarchical="stacked" if detailed else "cutout",
                 mode="spline",
-                filter_speckle=4,
-                color_precision=6,
-                layer_difference=16,
+                filter_speckle=2 if detailed else 4,
+                color_precision=7 if detailed else 5,
+                layer_difference=8 if detailed else 24,
                 corner_threshold=60,
                 length_threshold=4.0,
                 max_iterations=10,
@@ -92,9 +100,9 @@ class VectorizeModel(BaseAIModel):
             output.write(b"\n" + rect.encode("ascii"))
             output.write(memoryview(svg)[start:])
 
-    def export_ai(self, image: Image.Image, output_path: str) -> None:
+    def export_ai(self, image: Image.Image, output_path: str, preset: VectorPreset = "detailed") -> None:
         """Write traced paths as a PDF-compatible Illustrator download."""
-        svg_path = self.process_image(image)
+        svg_path = self.process_image(image, preset=preset)
         try:
             drawing = svg2rlg(svg_path)
             if drawing is None or not drawing.contents:

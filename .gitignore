@@ -28,6 +28,12 @@ backend/app/storage/temp/
 # Unused original design template folder (contains large duplicate PNG assets)
 anti gravity gift/
 
+# Local test inputs, generated outputs, and experiment/prompt artifacts
+Input data/
+result/
+vector-comparison/
+Prompt.txt
+
 # OS & Editor files
 .DS_Store
 Thumbs.db
